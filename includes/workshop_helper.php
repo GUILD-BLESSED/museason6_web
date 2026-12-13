@@ -612,12 +612,18 @@ function wsApplyUpgradeTransaction(
 
         $newBin = substr_replace($bin, $encodedSlot, $slotIndex * $slotSize, $slotSize);
 
-        // Si el campo en SQL Server es varbinary/binary o hex string, enviamos parámetro binario seguro
-        $stUpdInv = $pdo->prepare("UPDATE [dbo].[Character] SET [Inventory] = :inv WHERE [Name] = :cname AND [AccountID] = :acc");
-        $stUpdInv->bindValue(':inv', $newBin, PDO::PARAM_LOB);
-        $stUpdInv->bindValue(':cname', $charName, PDO::PARAM_STR);
-        $stUpdInv->bindValue(':acc', $accountId, PDO::PARAM_STR);
-        $stUpdInv->execute();
+        // Send binary inventory as ASCII hex so PDO_SQLSRV does not translate it as UCS-2 text.
+        $newInvHex = '0x' . strtoupper(bin2hex($newBin));
+        $stUpdInv = $pdo->prepare("
+            UPDATE [dbo].[Character]
+            SET [Inventory] = CONVERT(VARBINARY(MAX), :inv_hex, 1)
+            WHERE [Name] = :cname AND [AccountID] = :acc
+        ");
+        $stUpdInv->execute([
+            ':inv_hex' => $newInvHex,
+            ':cname'   => $charName,
+            ':acc'     => $accountId,
+        ]);
 
         $pdo->commit();
 
