@@ -11,12 +11,10 @@ if (file_exists(__DIR__ . '/includes/item_catalog.php')) {
 require_once __DIR__ . '/includes/workshop_helper.php';
 
 $pdo = Database::getConnection();
-$cfg = $pdo ? wsEnsureConfig($pdo) : wsEnsureConfig(new PDO('sqlite::memory:'));
+$cfg = $pdo ? wsEnsureConfig($pdo) : wsDefaultConfig();
 
 $accountId = wsGetAccountId();
-if ($accountId === '' && !empty($_POST['account_id'])) {
-    $accountId = trim((string)$_POST['account_id']);
-}
+$csrfToken = $_SESSION['ws_csrf_token'] ??= bin2hex(random_bytes(32));
 
 $characters = ($pdo && $accountId !== '') ? wsGetAccountCharacters($pdo, $accountId) : [];
 $selectedChar = '';
@@ -40,8 +38,18 @@ if (function_exists('getMuItemCatalog')) {
 $notice = '';
 $error  = '';
 
+if (!empty($_SESSION['ws_flash']) && is_array($_SESSION['ws_flash'])) {
+    $notice = (string)($_SESSION['ws_flash']['notice'] ?? '');
+    $error = (string)($_SESSION['ws_flash']['error'] ?? '');
+    unset($_SESSION['ws_flash']);
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['workshop_action'] ?? '') === 'apply_upgrade') {
-    if (!$pdo) {
+    if ($accountId === '') {
+        $error = 'Debes iniciar sesión para usar el Taller.';
+    } elseif (!hash_equals($csrfToken, (string)($_POST['csrf_token'] ?? ''))) {
+        $error = 'La sesión del formulario expiró. Recarga la página e inténtalo de nuevo.';
+    } elseif (!$pdo) {
         $error = 'No hay conexión activa con SQL Server.';
     } else {
         $slotIdx = (int)($_POST['slot_index'] ?? -1);
@@ -50,14 +58,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['workshop_action'] ?? '') =
             'target_option' => (int)($_POST['target_option'] ?? 0),
             'add_luck'      => !empty($_POST['add_luck']) ? 1 : 0,
             'add_skill'     => !empty($_POST['add_skill']) ? 1 : 0,
-            'target_exc'    => (int)($_POST['target_exc'] ?? 0),
+            'target_exc'    => is_array($_POST['target_exc'] ?? null) ? $_POST['target_exc'] : [],
         ];
         $res = wsApplyUpgradeTransaction($pdo, $accountId, $selectedChar, $slotIdx, $cfg, $req);
         if ($res['ok']) {
-            $notice = $res['message'];
+            $_SESSION['ws_flash'] = ['notice' => $res['message']];
         } else {
-            $error = $res['message'];
+            $_SESSION['ws_flash'] = ['error' => $res['message']];
         }
+        header('Location: workshop.php?char=' . rawurlencode($selectedChar));
+        exit;
     }
 }
 
@@ -102,6 +112,8 @@ $inventoryItems = ($pdo && $selectedChar !== '')
         .ws-field label { display: block; font-size: 0.8rem; font-weight: 600; color: #dbeafe; margin-bottom: 6px; }
         .ws-cost-box { background: rgba(7, 13, 30, 0.85); border: 1px solid var(--border-subtle); padding: 14px; margin: 16px 0; }
         .ws-cost-total { font-size: 1.15rem; font-weight: 700; color: #6ee7b7; margin-top: 6px; }
+        .ws-exc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+        .ws-exc-grid label { display: flex; align-items: center; gap: 8px; margin: 0; }
         @media (max-width: 920px) { .ws-layout { grid-template-columns: 1fr; } }
     </style>
 </head>
@@ -117,6 +129,11 @@ $inventoryItems = ($pdo && $selectedChar !== '')
             </a>
             <div class="nav-actions">
                 <a href="index.php" class="btn-nav-login">&larr; Volver al Inicio</a>
+                <?php if ($accountId !== ''): ?>
+                    <span class="btn-nav-login"><?= htmlspecialchars($accountId) ?></span>
+                <?php else: ?>
+                    <a href="index.php#cuenta" class="btn-nav-login">Iniciar sesión</a>
+                <?php endif; ?>
             </div>
         </div>
     </header>
@@ -152,15 +169,6 @@ $inventoryItems = ($pdo && $selectedChar !== '')
 
         <div class="panel-box" style="margin-bottom: 20px;">
             <form method="GET" style="display:flex; flex-wrap:wrap; gap:12px; align-items:end;">
-                <?php if ($accountId === ''): ?>
-                    <div style="min-width: 220px;">
-                        <label class="form-label" for="acc_input">Cuenta (AccountID)</label>
-                        <input class="form-input" type="text" id="acc_input" name="account" value="<?= htmlspecialchars($accountId) ?>" placeholder="Ej: admin">
-                    </div>
-                <?php else: ?>
-                    <input type="hidden" name="account" value="<?= htmlspecialchars($accountId) ?>">
-                <?php endif; ?>
-
                 <div style="min-width: 220px;">
                     <label class="form-label" for="char_sel">Personaje (Inventario)</label>
                     <select id="char_sel" name="char" class="form-input">
@@ -188,7 +196,7 @@ $inventoryItems = ($pdo && $selectedChar !== '')
                 <h2 class="panel-title" style="margin-bottom: 14px;">SELECCIONA UN ÍTEM (<?= count($inventoryItems) ?>)</h2>
 
                 <?php if ($accountId === ''): ?>
-                    <div class="news-box-notice">Inicia sesión en el portal o indica una cuenta para cargar sus personajes y su inventario.</div>
+                    <div class="news-box-notice">Inicia sesión en el portal para cargar tus personajes y su inventario.</div>
                 <?php elseif (empty($inventoryItems)): ?>
                     <div class="news-box-notice">No se encontraron ítems ocupados en el inventario de este personaje.</div>
                 <?php else: ?>
@@ -201,7 +209,8 @@ $inventoryItems = ($pdo && $selectedChar !== '')
                                  data-option="<?= (int)$it['option_life'] ?>"
                                  data-luck="<?= (int)$it['luck'] ?>"
                                  data-skill="<?= (int)$it['skill'] ?>"
-                                 data-exc="<?= (int)$it['exc_count'] ?>">
+                                 data-exc="<?= (int)$it['exc_count'] ?>"
+                                 data-exc-bits="<?= htmlspecialchars(implode(',', $it['exc_bits'])) ?>">
                                 <img src="<?= htmlspecialchars((string)$it['image']) ?>"
                                      onerror="this.onerror=null;this.src='assets/img/items/_default.svg';"
                                      alt="<?= htmlspecialchars((string)$it['name']) ?>">
@@ -231,7 +240,7 @@ $inventoryItems = ($pdo && $selectedChar !== '')
 
                 <form method="POST" id="wsUpgradeForm">
                     <input type="hidden" name="workshop_action" value="apply_upgrade">
-                    <input type="hidden" name="account_id" value="<?= htmlspecialchars($accountId) ?>">
+                    <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken) ?>">
                     <input type="hidden" name="character_name" value="<?= htmlspecialchars($selectedChar) ?>">
                     <input type="hidden" name="slot_index" id="wsSlotInput" value="">
 
@@ -254,12 +263,12 @@ $inventoryItems = ($pdo && $selectedChar !== '')
                     </div>
 
                     <div class="ws-field">
-                        <label for="wsTargetExc">Opciones Excellent (Máx. <?= (int)$cfg['max_exc_opts'] ?> — <?= (int)$cfg['price_per_exc'] ?> <?= htmlspecialchars($activeCoin) ?>/opción)</label>
-                        <select id="wsTargetExc" name="target_exc" class="form-input" disabled>
-                            <?php for ($e = 0; $e <= (int)$cfg['max_exc_opts']; $e++): ?>
-                                <option value="<?= $e ?>"><?= $e ?> opción(es) Exc</option>
+                        <label>Opciones Excellent (Máx. <?= (int)$cfg['max_exc_opts'] ?> — <?= (int)$cfg['price_per_exc'] ?> <?= htmlspecialchars($activeCoin) ?>/opción)</label>
+                        <div class="ws-exc-grid" id="wsExcOptions">
+                            <?php for ($e = 1; $e <= 6; $e++): ?>
+                                <label><input type="checkbox" name="target_exc[]" value="<?= $e ?>" disabled> Excellent <?= $e ?></label>
                             <?php endfor; ?>
-                        </select>
+                        </div>
                     </div>
 
                     <div class="ws-field" style="display:flex; gap:18px; flex-wrap:wrap;">
@@ -306,7 +315,7 @@ $inventoryItems = ($pdo && $selectedChar !== '')
         const titleEl = document.getElementById('wsSelectedTitle');
         const lvlSel = document.getElementById('wsTargetLevel');
         const optSel = document.getElementById('wsTargetOption');
-        const excSel = document.getElementById('wsTargetExc');
+        const excChecks = Array.from(document.querySelectorAll('input[name="target_exc[]"]'));
         const luckChk = document.getElementById('wsAddLuck');
         const skillChk = document.getElementById('wsAddSkill');
         const submitBtn = document.getElementById('wsSubmitBtn');
@@ -332,11 +341,16 @@ $inventoryItems = ($pdo && $selectedChar !== '')
             if (!curItem) return;
             const tLvl = parseInt(lvlSel.value || '0', 10);
             const tOpt = parseInt(optSel.value || '0', 10);
-            const tExc = parseInt(excSel.value || '0', 10);
-
             const lvlSteps = Math.max(0, tLvl - curItem.level);
             const optSteps = Math.max(0, tOpt - curItem.option);
-            const excSteps = Math.max(0, tExc - curItem.exc);
+            const selectedExc = excChecks.filter(el => el.checked).map(el => parseInt(el.value, 10));
+            const addedExc = selectedExc.filter(bit => !curItem.excBits.includes(bit));
+            const excSteps = addedExc.length;
+            excChecks.forEach(check => {
+                const bit = parseInt(check.value, 10);
+                check.disabled = curItem.excBits.includes(bit)
+                    || (curItem.excBits.length + addedExc.length >= cfg.maxExc && !check.checked);
+            });
             const addLuck = (cfg.allowLuck && curItem.luck === 0 && luckChk.checked) ? 1 : 0;
             const addSkill = (cfg.allowSkill && curItem.skill === 0 && skillChk.checked) ? 1 : 0;
 
@@ -362,7 +376,8 @@ $inventoryItems = ($pdo && $selectedChar !== '')
             totalEl.textContent = `Total: ${total.toLocaleString()} ${cfg.coinType} (Saldo disponible: ${cfg.balance.toLocaleString()})`;
             totalEl.style.color = (total > 0 && total <= cfg.balance) ? '#6ee7b7' : (total > cfg.balance ? '#f87171' : '#cbd5e1');
 
-            submitBtn.disabled = !(total > 0 && total <= cfg.balance);
+            const hasChanges = lvlSteps > 0 || optSteps > 0 || excSteps > 0 || addLuck > 0 || addSkill > 0;
+            submitBtn.disabled = !(hasChanges && total <= cfg.balance);
         }
 
         cards.forEach(card => {
@@ -377,7 +392,8 @@ $inventoryItems = ($pdo && $selectedChar !== '')
                     option: parseInt(card.dataset.option || '0', 10),
                     luck: parseInt(card.dataset.luck || '0', 10),
                     skill: parseInt(card.dataset.skill || '0', 10),
-                    exc: parseInt(card.dataset.exc || '0', 10)
+                    exc: parseInt(card.dataset.exc || '0', 10),
+                    excBits: (card.dataset.excBits || '').split(',').filter(Boolean).map(Number)
                 };
 
                 slotInput.value = String(curItem.slot);
@@ -385,19 +401,22 @@ $inventoryItems = ($pdo && $selectedChar !== '')
 
                 populateSelectRange(lvlSel, curItem.level, cfg.maxLevel, v => `+${v}`);
                 populateSelectRange(optSel, curItem.option, cfg.maxOption, v => `Nivel ${v} (+${v * 4})`);
-                populateSelectRange(excSel, curItem.exc, cfg.maxExc, v => `${v} opción(es) Exc`);
-
                 luckChk.disabled = !cfg.allowLuck || curItem.luck > 0;
                 luckChk.checked = false;
 
                 skillChk.disabled = !cfg.allowSkill || curItem.skill > 0;
                 skillChk.checked = false;
 
+                excChecks.forEach(check => {
+                    const bit = parseInt(check.value, 10);
+                    check.checked = curItem.excBits.includes(bit);
+                    check.disabled = check.checked || curItem.excBits.length >= cfg.maxExc;
+                });
                 recalc();
             });
         });
 
-        [lvlSel, optSel, excSel, luckChk, skillChk].forEach(el => {
+        [lvlSel, optSel, luckChk, skillChk, ...excChecks].forEach(el => {
             el.addEventListener('change', recalc);
         });
     })();

@@ -72,8 +72,8 @@ $USER_MODULES = [
         'key'         => 'taller',
         'title'       => 'Taller',
         'tag'         => 'FORJA / TALLER',
-        'description' => 'Herramientas de taller, mejoras, opciones o servicios especiales de personaje.',
-        'badge'       => 'LISTO PARA CONFIGURAR',
+        'description' => 'Mejora los ítems de tu inventario hasta +13, añade Life, Luck, Skill y opciones Excellent.',
+        'badge'       => 'ACTIVO',
     ],
     [
         'key'         => 'repartir_puntos',

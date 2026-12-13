@@ -188,6 +188,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     document.querySelectorAll('[data-open-module]').forEach(btn => {
         btn.addEventListener('click', () => {
+            if ((btn.dataset.openModule || '') === 'taller') {
+                window.location.href = 'workshop.php';
+                return;
+            }
             openModulePanel(
                 btn.dataset.openModule || '',
                 btn.dataset.moduleTitle || 'Módulo',

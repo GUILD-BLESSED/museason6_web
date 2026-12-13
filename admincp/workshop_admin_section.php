@@ -9,7 +9,9 @@ $wsAdminNotice = '';
 $wsAdminError  = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['admin_action'] ?? '') === 'save_workshop_config') {
-    if (!$pdo) {
+    if (!hash_equals((string)$adminCsrfTokenForWorkshop, (string)($_POST['csrf_token'] ?? ''))) {
+        $wsAdminError = 'La sesión del formulario expiró. Recarga el panel e inténtalo de nuevo.';
+    } elseif (!$pdo) {
         $wsAdminError = 'No hay conexión activa con SQL Server.';
     } else {
         try {
@@ -25,7 +27,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['admin_action'] ?? '') === 
     }
 }
 
-$wsCfg = $pdo ? wsEnsureConfig($pdo) : wsEnsureConfig(new PDO('sqlite::memory:'));
+$wsCfg = $pdo ? wsEnsureConfig($pdo) : wsDefaultConfig();
 ?>
 <div class="panel-box" id="admin-workshop-panel">
     <div class="panel-kicker">ADMINISTRACIÓN &bull; TALLER DE MEJORAS</div>
@@ -44,6 +46,8 @@ $wsCfg = $pdo ? wsEnsureConfig($pdo) : wsEnsureConfig(new PDO('sqlite::memory:')
 
     <form method="POST">
         <input type="hidden" name="admin_action" value="save_workshop_config">
+        <input type="hidden" name="tab" value="workshop">
+        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($adminCsrfTokenForWorkshop) ?>">
 
         <div class="form-row-2">
             <div class="form-group">

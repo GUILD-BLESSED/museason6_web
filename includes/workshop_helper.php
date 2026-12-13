@@ -8,20 +8,14 @@ declare(strict_types=1);
 
 function wsGetAccountId(): string
 {
-    foreach (['mu_user', 'username', 'user', 'account', 'acc', 'login_user'] as $k) {
-        if (!empty($_SESSION[$k]) && is_string($_SESSION[$k])) {
-            return trim($_SESSION[$k]);
-        }
-    }
-    if (!empty($_GET['account']) && is_string($_GET['account'])) {
-        return trim($_GET['account']);
-    }
-    return '';
+    return !empty($_SESSION['mu_user']) && is_string($_SESSION['mu_user'])
+        ? trim($_SESSION['mu_user'])
+        : '';
 }
 
-function wsEnsureConfig(PDO $pdo): array
+function wsDefaultConfig(): array
 {
-    $defaults = [
+    return [
         'id'               => 1,
         'coin_type'        => 'WCoinC',
         'max_level'        => 13,
@@ -36,6 +30,11 @@ function wsEnsureConfig(PDO $pdo): array
         'price_per_exc'    => 40,
         'is_active'        => 1,
     ];
+}
+
+function wsEnsureConfig(PDO $pdo): array
+{
+    $defaults = wsDefaultConfig();
 
     try {
         $stmt = $pdo->query("SELECT TOP 1 * FROM [dbo].[WEB_WORKSHOP_CONFIG] ORDER BY [id] ASC");
@@ -282,28 +281,27 @@ function wsDecodeItemSlot(int $slotIndex, string $slotBytes, array $catalogMap =
     $b0 = $len > 0 ? ord($slotBytes[0]) : 0;
     $b1 = $len > 1 ? ord($slotBytes[1]) : 0;
     $b2 = $len > 2 ? ord($slotBytes[2]) : 0;
-    $b3 = $len > 3 ? ord($slotBytes[3]) : 0;
     $b7 = $len > 7 ? ord($slotBytes[7]) : 0;
 
-    // Decodificación estándar de sección / índice y atributos básicos de MuOnline
-    // Byte 1: bits 3..6 = level (+0..+15), bit 2 = skill, bit 1 = luck, bits 0..1 / option
-    // En formato clásico MuOnline:
-    // byte 0 = item index (0..255) o parte baja
-    // byte 1 = (level << 3) | (skill ? 4 : 0) | (luck ? 2 : 0) | (option & 0x03)
-    // byte 2 = durability
-    // byte 3 = exc flags (bits 0..5) + option high bit (bit 6 = +16 option)
-    // byte 7 = item group/section (bits 4..7) en 12/16 bytes
-    $sec = ($b7 >> 4) & 0x0F;
-    $idx = $b0 + ((($b7 & 0x08) ? 256 : 0));
+    // Season 6 Ep. 3 stores skill/luck in byte 1 and Life/Excellent in byte 7.
+    $isSeason6 = $len >= 16;
+    $optionByte = $isSeason6 ? $b7 : ($len > 3 ? ord($slotBytes[3]) : 0);
+    $sectionByte = $b7;
+    $highByte = $isSeason6 ? ($len > 9 ? ord($slotBytes[9]) : 0) : $sectionByte;
+    $sec = ($sectionByte >> 4) & 0x0F;
+    $idx = $b0 + (($highByte & 0x08) ? 256 : 0);
+    if ($isSeason6 && ($highByte & 0x80)) {
+        $sec += 16;
+    }
 
     $level = ($b1 >> 3) & 0x0F;
-    $hasSkill = (($b1 & 0x04) !== 0) ? 1 : 0;
-    $hasLuck = (($b1 & 0x02) !== 0) ? 1 : 0;
+    $hasSkill = (($b1 & ($isSeason6 ? 0x80 : 0x04)) !== 0) ? 1 : 0;
+    $hasLuck = (($b1 & ($isSeason6 ? 0x04 : 0x02)) !== 0) ? 1 : 0;
     $optLow = $b1 & 0x03;
-    $optHigh = (($b3 & 0x40) !== 0) ? 4 : 0;
+    $optHigh = (($optionByte & 0x40) !== 0) ? 4 : 0;
     $optionLife = min(7, $optLow + $optHigh);
 
-    $excByte = $b3 & 0x3F;
+    $excByte = $optionByte & 0x3F;
     $excCount = 0;
     $excBits = [];
     for ($bit = 0; $bit < 6; $bit++) {
@@ -341,6 +339,7 @@ function wsDecodeItemSlot(int $slotIndex, string $slotBytes, array $catalogMap =
         'skill'       => $hasSkill,
         'exc_count'   => $excCount,
         'exc_bits'    => $excBits,
+        'exc_mask'    => $excByte,
         'hex'         => strtoupper(bin2hex($slotBytes)),
     ];
 }
@@ -351,7 +350,7 @@ function wsEncodeItemSlot(
     int $newOptionLife,
     int $newLuck,
     int $newSkill,
-    int $newExcCount
+    array $newExcBits
 ): string {
     $len = strlen($originalSlotBytes);
     if ($len < 8) {
@@ -368,22 +367,29 @@ function wsEncodeItemSlot(
     $optLow = $opt & 0x03;
     $optHigh = ($opt >= 4) ? 0x40 : 0x00;
 
-    $luckBit = ($newLuck > 0) ? 0x02 : 0x00;
-    $skillBit = ($newSkill > 0) ? 0x04 : 0x00;
+    $isSeason6 = $len >= 16;
+    $luckBit = ($newLuck > 0) ? ($isSeason6 ? 0x04 : 0x02) : 0x00;
+    $skillBit = ($newSkill > 0) ? ($isSeason6 ? 0x80 : 0x04) : 0x00;
 
     $b1 = (($lvl & 0x0F) << 3) | $skillBit | $luckBit | $optLow;
     $bytes[1] = chr($b1);
 
     // Opciones Excellent (0..6 bits activos)
-    $excCnt = max(0, min(6, $newExcCount));
     $excMask = 0;
-    for ($i = 0; $i < $excCnt; $i++) {
-        $excMask |= (1 << $i);
+    foreach ($newExcBits as $bit) {
+        $bit = (int)$bit;
+        if ($bit >= 1 && $bit <= 6) {
+            $excMask |= (1 << ($bit - 1));
+        }
     }
 
-    $b3Orig = ord($bytes[3]);
-    $b3New = ($b3Orig & ~0x7F) | $optHigh | ($excMask & 0x3F);
-    $bytes[3] = chr($b3New);
+    $optionByteIndex = $isSeason6 ? 7 : 3;
+    $optionByteOrig = ord($bytes[$optionByteIndex]);
+    if ($isSeason6) {
+        $bytes[$optionByteIndex] = chr(($optionByteOrig & 0xF0) | $optHigh | ($excMask & 0x3F));
+    } else {
+        $bytes[$optionByteIndex] = chr(($optionByteOrig & ~0x7F) | $optHigh | ($excMask & 0x3F));
+    }
 
     return $bytes;
 }
@@ -462,15 +468,29 @@ function wsCalculateUpgradeCost(array $item, array $cfg, array $request): array
     $skillCost = $addSkill * $priceSkill;
 
     // Opciones Excellent adicionales (0 hasta maxExcAllowed)
-    $targetExc = isset($request['target_exc']) ? (int)$request['target_exc'] : $currentExc;
-    $targetExc = max($currentExc, min($maxExcAllowed, $targetExc));
-    $excSteps  = max(0, $targetExc - $currentExc);
+    $currentExcBits = array_map('intval', is_array($item['exc_bits'] ?? null) ? $item['exc_bits'] : []);
+    $requestedExcBits = is_array($request['target_exc'] ?? null) ? $request['target_exc'] : [];
+    $newExcBits = $currentExcBits;
+    foreach ($requestedExcBits as $bit) {
+        $bit = (int)$bit;
+        if ($bit >= 1 && $bit <= 6 && !in_array($bit, $newExcBits, true)) {
+            $newExcBits[] = $bit;
+        }
+    }
+    $newExcBits = array_values(array_unique($newExcBits));
+    if (count($newExcBits) > $maxExcAllowed) {
+        $newExcBits = $currentExcBits;
+    }
+    $addedExcBits = array_values(array_diff($newExcBits, $currentExcBits));
+    $targetExc = count($newExcBits);
+    $excSteps  = count($addedExcBits);
     $excCost   = $excSteps * $pricePerExc;
 
     $totalCost = $levelCost + $optCost + $luckCost + $skillCost + $excCost;
+    $hasChanges = $levelSteps > 0 || $optSteps > 0 || $addLuck > 0 || $addSkill > 0 || $excSteps > 0;
 
     return [
-        'valid'         => ($totalCost > 0),
+        'valid'         => $hasChanges,
         'total_cost'    => $totalCost,
         'breakdown'     => [
             'level'  => ['from' => $currentLevel, 'to' => $targetLevel, 'steps' => $levelSteps, 'cost' => $levelCost],
@@ -484,6 +504,7 @@ function wsCalculateUpgradeCost(array $item, array $cfg, array $request): array
         'new_luck'    => ($currentLuck > 0 || $addLuck > 0) ? 1 : 0,
         'new_skill'   => ($currentSkill > 0 || $addSkill > 0) ? 1 : 0,
         'new_exc_cnt' => $targetExc,
+        'new_exc_bits' => $newExcBits,
     ];
 }
 
@@ -510,8 +531,21 @@ function wsApplyUpgradeTransaction(
 
     $pdo->beginTransaction();
     try {
+        global $ADD_POINTS_CONFIG;
+        if (!empty($ADD_POINTS_CONFIG['check_online'])) {
+            $statusTable = (string)($ADD_POINTS_CONFIG['memb_stat_table'] ?? 'MEMB_STAT');
+            $statusAccount = (string)($ADD_POINTS_CONFIG['memb_stat_acc_col'] ?? 'memb___id');
+            $statusFlag = (string)($ADD_POINTS_CONFIG['memb_stat_flag_col'] ?? 'ConnectStat');
+            $stStatus = $pdo->prepare("SELECT TOP 1 [{$statusFlag}] FROM [{$statusTable}] WITH (UPDLOCK, ROWLOCK) WHERE [{$statusAccount}] = :acc");
+            $stStatus->execute([':acc' => $accountId]);
+            if ((int)$stStatus->fetchColumn() === 1) {
+                $pdo->rollBack();
+                return ['ok' => false, 'message' => 'Desconecta tu cuenta del juego antes de modificar el inventario.'];
+            }
+        }
+
         // 1. Leer inventario actual del personaje
-        $stChar = $pdo->prepare("SELECT TOP 1 [Inventory] FROM [dbo].[Character] WHERE [Name] = :cname AND [AccountID] = :acc");
+        $stChar = $pdo->prepare("SELECT TOP 1 [Inventory] FROM [dbo].[Character] WITH (UPDLOCK, ROWLOCK) WHERE [Name] = :cname AND [AccountID] = :acc");
         $stChar->execute([':cname' => $charName, ':acc' => $accountId]);
         $rawInv = $stChar->fetchColumn();
 
@@ -523,9 +557,9 @@ function wsApplyUpgradeTransaction(
 
         $slotSize = wsDetectSlotSize(strlen($bin));
         $totalSlots = intdiv(strlen($bin), $slotSize);
-        if ($slotIndex < 0 || $slotIndex >= $totalSlots) {
+        if ($slotSize !== 16 || $slotIndex < 0 || $slotIndex >= $totalSlots) {
             $pdo->rollBack();
-            return ['ok' => false, 'message' => 'El slot seleccionado no existe en el inventario.'];
+            return ['ok' => false, 'message' => 'El inventario no usa el formato de 16 bytes esperado para Season 6 Episodio 3.'];
         }
 
         $slotBytes = substr($bin, $slotIndex * $slotSize, $slotSize);
@@ -537,15 +571,15 @@ function wsApplyUpgradeTransaction(
         $decoded = wsDecodeItemSlot($slotIndex, $slotBytes, []);
         $calc = wsCalculateUpgradeCost($decoded, $cfg, $request);
 
-        if (!$calc['valid'] || $calc['total_cost'] <= 0) {
+        if (!$calc['valid']) {
             $pdo->rollBack();
-            return ['ok' => false, 'message' => 'No seleccionaste ninguna mejora válida o el costo total es 0.'];
+            return ['ok' => false, 'message' => 'No seleccionaste ninguna mejora válida.'];
         }
 
         $cost = (int)$calc['total_cost'];
 
         // 2. Verificar y descontar saldo en CashShopData
-        $stCash = $pdo->prepare("SELECT TOP 1 [{$coinCol}] FROM [dbo].[CashShopData] WHERE [{$accCol}] = :acc");
+        $stCash = $pdo->prepare("SELECT TOP 1 [{$coinCol}] FROM [dbo].[CashShopData] WITH (UPDLOCK, ROWLOCK) WHERE [{$accCol}] = :acc");
         $stCash->execute([':acc' => $accountId]);
         $balRaw = $stCash->fetchColumn();
         if ($balRaw === false || $balRaw === null) {
@@ -573,7 +607,7 @@ function wsApplyUpgradeTransaction(
             (int)$calc['new_option'],
             (int)$calc['new_luck'],
             (int)$calc['new_skill'],
-            (int)$calc['new_exc_cnt']
+            (array)$calc['new_exc_bits']
         );
 
         $newBin = substr_replace($bin, $encodedSlot, $slotIndex * $slotSize, $slotSize);

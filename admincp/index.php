@@ -3,6 +3,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/../includes/db.php';
 require_once __DIR__ . '/../includes/item_catalog.php';
 require_once __DIR__ . '/../includes/item_hex.php';
+require_once __DIR__ . '/../includes/workshop_helper.php';
 
 $n = $DB_TABLES['news'];
 $a = $DB_TABLES['accounts'];
@@ -85,7 +86,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'admin
 
 $isAuthed  = isPortalAdmin();
 $adminUser = (string)($_SESSION['admincp_user'] ?? ($_SESSION['mu_user'] ?? 'GM'));
-$activeTab = (($_GET['tab'] ?? ($_POST['tab'] ?? 'news')) === 'webshop') ? 'webshop' : 'news';
+$requestedTab = (string)($_GET['tab'] ?? ($_POST['tab'] ?? 'news'));
+$activeTab = in_array($requestedTab, ['news', 'webshop', 'workshop'], true) ? $requestedTab : 'news';
+$adminCsrfToken = $_SESSION['admincp_csrf_token'] ??= bin2hex(random_bytes(32));
 
 $catalog = getMuItemCatalog();
 $catalogByKey = [];
@@ -546,7 +549,7 @@ $previewImgSrc = ($curEditImg !== '') ? ('../' . ltrim($curEditImg, '/')) : '../
             <div class="section-header-split" style="margin-bottom: 22px;">
                 <div>
                     <div class="eyebrow">PANEL DE ADMINISTRACIÓN</div>
-                    <h1 class="section-title">ADMINCP &bull; <?= $activeTab === 'webshop' ? 'WEBSHOP' : 'NOTICIAS' ?></h1>
+                    <h1 class="section-title">ADMINCP &bull; <?= htmlspecialchars(strtoupper($activeTab === 'workshop' ? 'TALLER' : ($activeTab === 'webshop' ? 'WEBSHOP' : 'NOTICIAS'))) ?></h1>
                 </div>
                 <div class="news-box-notice" style="padding: 14px 18px;">
                     GM / Admin autenticado: <strong><?= htmlspecialchars($adminUser) ?></strong>
@@ -556,6 +559,7 @@ $previewImgSrc = ($curEditImg !== '') ? ('../' . ltrim($curEditImg, '/')) : '../
             <div class="admin-tabs">
                 <a href="index.php?tab=news" class="admin-tab-btn <?= $activeTab === 'news' ? 'active' : '' ?>">Noticias del Portal</a>
                 <a href="index.php?tab=webshop" class="admin-tab-btn <?= $activeTab === 'webshop' ? 'active' : '' ?>">Gestor WebShop (Ítems &amp; Imágenes)</a>
+                <a href="index.php?tab=workshop" class="admin-tab-btn <?= $activeTab === 'workshop' ? 'active' : '' ?>">Precios del Taller</a>
             </div>
 
             <?php if ($notice !== ''): ?>
@@ -655,7 +659,7 @@ $previewImgSrc = ($curEditImg !== '') ? ('../' . ltrim($curEditImg, '/')) : '../
                         <?php endif; ?>
                     </div>
                 </div>
-            <?php else: ?>
+            <?php elseif ($activeTab === 'webshop'): ?>
                 <div class="admincp-grid">
                     <div class="panel-box">
                         <div class="panel-kicker"><?= $editingShopItem ? 'EDITAR ÍTEM #' . (int)$editingShopItem['id'] : 'AGREGAR ÍTEM DESDE ITEM.TXT' ?></div>
@@ -981,6 +985,8 @@ $previewImgSrc = ($curEditImg !== '') ? ('../' . ltrim($curEditImg, '/')) : '../
                         <?php endif; ?>
                     </div>
                 </div>
+            <?php else: ?>
+                <?php $adminCsrfTokenForWorkshop = $adminCsrfToken; include __DIR__ . '/workshop_admin_section.php'; ?>
             <?php endif; ?>
         </div>
 
