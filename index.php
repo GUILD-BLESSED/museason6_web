@@ -187,13 +187,17 @@ $shopItems = $shopItemsRes['data'] ?? [];
                         </div>
                         <div class="module-footer-row">
                             <span class="module-status-pill"><?= htmlspecialchars($mod['badge']) ?></span>
-                            <button type="button"
-                                    class="btn-module-open"
-                                    data-open-module="<?= htmlspecialchars($mod['key']) ?>"
-                                    data-module-title="<?= htmlspecialchars($mod['title']) ?>"
-                                    data-module-desc="<?= htmlspecialchars($mod['description']) ?>">
-                                Abrir &rarr;
-                            </button>
+                            <?php if ($mod['key'] === 'taller'): ?>
+                                <a class="btn-module-open" href="workshop.php">Abrir &rarr;</a>
+                            <?php else: ?>
+                                <button type="button"
+                                        class="btn-module-open"
+                                        data-open-module="<?= htmlspecialchars($mod['key']) ?>"
+                                        data-module-title="<?= htmlspecialchars($mod['title']) ?>"
+                                        data-module-desc="<?= htmlspecialchars($mod['description']) ?>">
+                                    Abrir &rarr;
+                                </button>
+                            <?php endif; ?>
                         </div>
                     </div>
                 <?php endforeach; ?>
